@@ -1,45 +1,29 @@
-SoloMD is a 100% free forever, calm, fast local-first Markdown editor for Mac. Open the app and start writing immediately — no account, no sign-up, no subscription, no ads.
+SoloMD is a 100% free forever, open-source, local-first Markdown editor, two-way mindmap & AI knowledge workspace for Mac. Lightweight, fast, and native on Apple Silicon and Intel — no account, no sign-up, no subscription, no ads.
 
-Your notes stay plain .md and .txt files in folders you choose — featuring Pure WYSIWYG live editing, KaTeX math, Mermaid diagrams, a 9-format Export Center (vector PDF with bookmarks & TOC, Word .docx templates, standalone HTML with search), a vertical multi-tab sidebar, and multi-cloud sync.
+Your notes stay plain .md and .txt files in folders you choose — readable in any editor ten years from now. Packed with Live & Pure WYSIWYG editing, Two-Way Mindmap View, AI writing assistant & local RAG vault chat, tldraw & Excalidraw whiteboard canvases, KaTeX math, Mermaid diagrams, a 9-format Export Center, and zero-knowledge encrypted multi-cloud sync.
 
-WRITING FIRST
+WRITING FIRST — FIVE MODES, ONE CLICK
 
-- Live editing: Markdown marks step aside once the cursor leaves the line, so you see the document, not the syntax.
-- Real typography: big headings, true bold, monospaced code, comfortable line length.
-- Four views one click apart: live, source, split with synced scrolling, and preview.
-- Focus mode dims everything but the paragraph you are in; typewriter mode keeps your line at eye level.
-- A formatting bubble appears over selected text.
-- Find and replace with match case, whole word and regular expressions.
-- Light and dark themes that follow your Mac.
+- Switch seamlessly between Live Edit, Pure WYSIWYG, Source, Split (synced scroll), Preview, and Two-Way Mindmap View.
+- Real typography: custom fonts & spacing, focus mode, typewriter mode, selection formatting bubble, 5 crafted dark themes, and 20+ palettes.
+- Native Mac experience: vertical or horizontal tabs, multiple windows, command palette, quick switcher, full native menus, and fully rebindable shortcuts.
 
-A MAC APP
+TWO-WAY MINDMAP, WHITEBOARD & AI VAULT
 
-- A quiet window: sidebar with folders and notes, tabs, and panels that stay out of the way until you call them.
-- Native menus with a shortcut for nearly everything — and you can rebind any of them.
-- Command palette and quick switcher.
-- Double-click any .md or .txt file to open it. Multiple windows.
-- Small download, fast launch, native on Apple Silicon and Intel.
+- Interactive Mindmap View: map your note's headings and lists into a live two-way mindmap with custom icons and drag-and-drop reordering — edits patch exact Markdown ranges without touching front matter, math, tables, or code blocks.
+- Freeform Whiteboard: built-in tldraw & Excalidraw drawing canvases embedded straight into your Markdown workflow.
+- AI Writing Copilot & Local RAG: connect local Ollama or your preferred models (Claude, GPT, DeepSeek, MiniMax, OpenAI-compatible) to rewrite, summarize, and chat with your local folder and [[backlinks]] — opt-in only.
 
 MARKDOWN THAT GOES FURTHER
 
-- KaTeX math, inline and display.
-- Mermaid flowcharts, sequence diagrams and Gantt charts.
-- Tables with a visual table editor, task lists, footnotes, front matter, highlights.
-- Syntax highlighting for 13+ languages.
-- Fold headings to see the shape of a long document.
-- Outline, backlinks for [[wiki links]], and search across the whole folder.
+- KaTeX math, Mermaid flowcharts / sequence / Gantt diagrams, PlantUML, and in-place visual table editing.
+- Task lists, Callouts, footnotes, YAML front matter, highlights, syntax highlighting for 13+ languages, foldable headings, outline, [[wiki links]], graph view, and instant full-vault search.
+- CJK writing toolkit: Simplified ↔ Traditional conversion, pinyin, punctuation proofreading, and automatic UTF-8 / UTF-16 / GBK / Big5 encoding detection.
 
-FOR CHINESE WRITERS
+ENCRYPTED MULTI-CLOUD SYNC & 9-FORMAT EXPORT
 
-- Simplified ↔ Traditional conversion, pinyin, and CJK-aware word counts.
-- Chinese proofreading for half-width punctuation and common slips.
-- Opens UTF-8, UTF-16, GBK and Big5 files correctly.
-
-EXPORT
-
-- PDF with selectable text, math and diagrams rendered.
-- Word (.docx) with tables kept, optionally from your own template.
-- HTML, or copy as HTML, plain text or Markdown.
+- Sync across devices with iCloud, WebDAV, local cloud drive folders, OneDrive, Dropbox, Cloudflare R2, and Git — protected by per-backend baselines, end-to-end encryption, and conflict snapshots.
+- Export Center: vector-text PDF with bookmarks & TOC, Word (.docx) with custom templates, searchable standalone HTML handbook, Reveal.js slides, EPUB, and clean rich-text copy.
 
 PRIVATE BY DESIGN
 

@@ -2,6 +2,13 @@ SoloMD är en lugn och snabb Markdown-redigerare för Mac. Öppna appen och bör
 
 Dina anteckningar är vanliga .md- och .txt-filer i mappar som du väljer. Öppna en mapp du redan använder och redigera filerna där de ligger. Vilken redigerare som helst på vilken plattform som helst kan läsa dem, i dag och om tio år.
 
+TVÅVÄGS MINDMAP, WHITEBOARD & AI-ASSISTENT (NYTT I V5.7)
+
+- Interaktiv Mindmap-vy: redigera rubriker och listor visuellt med förlustfri synk tillbaka till Markdown.
+- Whiteboard (tldraw / Excalidraw) direkt i dina anteckningar.
+- Valfri AI-skrivassistent och lokal kunskapsbas-Q&A (lokal Ollama eller egen API-nyckel).
+- Krypterad molnsynk (iCloud, WebDAV, OneDrive, Dropbox, R2) och 5 mörka teman.
+
 SKRIVANDET FÖRST
 
 - Liveredigering: Markdown-tecknen drar sig undan när markören lämnar raden, så att du ser dokumentet och inte syntaxen.

@@ -73,3 +73,6 @@ dist/
 # Python bytecode from the release scripts
 __pycache__/
 *.pyc
+
+# Archived raw screenshots used as input for scripts/generate-aso-screenshots.mjs
+app-store/v5/screenshots-raw/

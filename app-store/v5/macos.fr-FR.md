@@ -2,6 +2,13 @@ SoloMD est un éditeur Markdown calme et rapide pour Mac. Ouvrez l’app et vous
 
 Vos notes sont de simples fichiers .md et .txt, dans les dossiers de votre choix. Ouvrez un dossier que vous utilisez déjà et modifiez les fichiers là où ils se trouvent. N’importe quel éditeur sur n’importe quelle plateforme peut les lire, aujourd’hui comme dans dix ans.
 
+CARTE MENTALE BIDIRECTIONNELLE, TABLEAU BLANC & ASSISTANT IA (NOUVEAUTÉS V5.7)
+
+- Vue Carte Mentale interactive : modifiez titres et listes visuellement avec synchronisation sans perte vers le Markdown.
+- Tableau blanc intégré (tldraw / Excalidraw) pour vos schémas et croquis.
+- Assistant d'écriture IA optionnel et Q&R sur vos notes locales (Ollama ou clé API personnelle).
+- Synchronisation chiffrée multi-cloud (iCloud, WebDAV, OneDrive, Dropbox, R2) et 5 thèmes sombres.
+
 L’ÉCRITURE D’ABORD
 
 - Édition en direct : les marques Markdown s’effacent dès que le curseur quitte la ligne. Vous voyez le document, pas la syntaxe.

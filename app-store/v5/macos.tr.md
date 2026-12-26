@@ -2,6 +2,13 @@ SoloMD, Mac için sakin ve hızlı bir Markdown düzenleyicisidir. Uygulamayı a
 
 Notlarınız, seçtiğiniz klasörlerdeki sade .md ve .txt dosyalarıdır. Zaten kullandığınız bir klasörü açın ve dosyaları bulundukları yerde düzenleyin. Her platformdaki her düzenleyici onları okuyabilir; bugün de, on yıl sonra da.
 
+ÇİFT YÖNLÜ ZİHİN HARİTASI, BEYAZ TAHTA VE YAPAY ZEKA (V5.7 YENİLİKLERİ)
+
+- Etkileşimli Zihin Haritası görünümü: başlık ve listeleri görsel olarak düzenleyin, Markdown kaynağına kayıpsız yazın.
+- Notların içine entegre beyaz tahta (tldraw / Excalidraw).
+- İsteğe bağlı yapay zeka yazım asistanı ve yerel not deposu soru-cevap (yerel Ollama veya kendi API'niz).
+- Uçtan uca şifreli bulut eşitleme (iCloud, WebDAV, OneDrive, Dropbox, R2) ve 5 koyu tema.
+
 ÖNCE YAZI
 
 - Canlı düzenleme: imleç satırdan ayrılınca Markdown işaretleri geri çekilir; sözdizimini değil, belgeyi görürsünüz.

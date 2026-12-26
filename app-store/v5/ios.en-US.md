@@ -1,46 +1,31 @@
-SoloMD is a 100% free forever, calm, fast local-first Markdown editor for iPhone and iPad. Open the app and start writing immediately — no account, no sign-up, no subscription, no ads.
+SoloMD is a 100% free forever, open-source, local-first Markdown editor, mindmap & AI notes workspace for iPhone and iPad. Open the app and start writing immediately — no account, no sign-up, no subscription, no ads.
 
-Your notes stay plain .md and .txt files in iCloud, the Files app, or any folder you already use. Every editor on every device can read them today and ten years from now.
+Your notes stay plain .md and .txt files in iCloud, the Files app, or any folder you own — readable today and ten years from now. Built with Live WYSIWYG editing, interactive Two-Way Mindmap View, AI writing assistant & local vault Q&A, freeform whiteboard canvas, KaTeX math, Mermaid diagrams, 9-format export, and zero-knowledge encrypted cloud sync.
 
-WRITING FIRST
+WRITING FIRST — LIVE WYSIWYG
 
-- Live editing: Markdown marks step aside once the cursor leaves the line, so you see the document, not the syntax.
-- Real typography: big headings, true bold, monospaced code, comfortable line length.
-- Focus mode dims everything but the paragraph you are in; typewriter mode keeps your line at eye level.
-- A formatting bubble appears over selected text; a keyboard bar puts headings, lists, links and code one tap away.
-- Find and replace with match case, whole word and regular expressions.
-- Light and dark themes that follow the system.
+- Live editing: Markdown marks step aside once your cursor leaves the line — or keep markers visible for precision editing.
+- Crafted typography: clear headings, custom fonts & spacing, focus mode, typewriter mode, and 5 dark themes that follow the system.
+- Fast mobile editing: selection formatting bubble plus a customizable keyboard toolbar for headings, checklists, tables, math, links, and code.
+- Find and replace with match case, whole word, and regular expressions.
 
-ON IPHONE
+TWO-WAY MINDMAP, WHITEBOARD & AI ASSISTANT
 
-- A notes home screen, search and a new-note button within thumb's reach.
-- Full-screen editor with a simple navigation bar.
-
-ON IPAD
-
-- Sidebar with your folders and notes, tabs, and an outline of the current document.
-- Split view and Slide Over friendly; works with hardware keyboards and ⌘ shortcuts.
+- Interactive Mindmap View: turn any Markdown note into a live two-way mindmap — add, reorder, or edit nodes and write cleanly back to source without losing prose, math, or code.
+- Freeform Whiteboard: embed hand-drawn diagrams and visual sketches directly inside your notes.
+- AI Writing Assistant & Vault Q&A: bring your own API key or local model to rewrite, summarize, or ask questions across your [[wiki-linked]] notes — opt-in only, never phones home.
 
 MARKDOWN THAT GOES FURTHER
 
-- KaTeX math, inline and display.
-- Mermaid flowcharts, sequence diagrams and Gantt charts.
-- Tables, task lists with tappable checkboxes, footnotes, front matter, highlights.
-- Syntax highlighting for 13+ languages.
-- Tap an image or diagram to view it full screen with pinch-zoom.
-- Fold headings to see the shape of a long document.
+- KaTeX math (inline and display) and Mermaid flowcharts, sequence diagrams, and Gantt charts.
+- Visual in-place table editing, tappable task lists, Callouts, footnotes, YAML front matter, and highlights.
+- Syntax highlighting for 13+ languages, foldable headings, and pinch-to-zoom full-screen media viewing.
+- Built-in CJK tools: Simplified ↔ Traditional conversion, pinyin, proofreading, and UTF-8 / UTF-16 / GBK / Big5 encoding support.
 
-FOR CHINESE WRITERS
+ENCRYPTED CLOUD SYNC & 9-FORMAT EXPORT
 
-- Simplified ↔ Traditional conversion, pinyin, and CJK-aware word counts.
-- Chinese proofreading for half-width punctuation and common slips.
-- Opens UTF-8, UTF-16, GBK and Big5 files correctly.
-
-EXPORT AND SHARE
-
-- PDF with math and diagrams rendered.
-- Word (.docx) with tables kept.
-- HTML, or copy as HTML, plain text or Markdown.
+- Multi-cloud sync via iCloud, WebDAV, OneDrive, Dropbox, Cloudflare R2, and more — with end-to-end encryption and conflict snapshots.
+- Export vector-text PDF (with bookmarks & TOC), Word (.docx), standalone offline HTML, slides, or copy rich text.
 
 PRIVATE BY DESIGN
 
