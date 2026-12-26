@@ -25,6 +25,7 @@ import {
   resolveSyncTargetFolder,
   resolveGitSyncTargetFolder,
 } from '../stores/settings';
+import { resolveCloudPushTargets } from '../lib/sync-backend-policy';
 import { useTabsStore } from '../stores/tabs';
 import { useToastsStore } from '../stores/toasts';
 import { useI18n } from '../i18n';
@@ -342,12 +343,12 @@ export function useGithubSync() {
     let hadPushError = false;
     let ranAnyCloudBackend = false;
     const canAutoPostPushPull = () => Date.now() - lastPostPushPullAt >= 5000;
+    // #980 — Single source of truth for push target eligibility: never hijack a
+    // disabled/stale `cloudVaultDir` (`cloudVaultAutoSync === false`) even when
+    // `forceAllConfigured` is true (e.g. from rename-guard or conflict modal).
+    const pushTargets = resolveCloudPushTargets(settings, { forceAll });
 
-    if (
-      settings.webdavEnabled &&
-      (forceAll || settings.webdavAutoSync) &&
-      settings.webdavUrl.trim()
-    ) {
+    if (pushTargets.webdav) {
       ranAnyCloudBackend = true;
       try {
         const res = await invoke<{ uploaded?: number; remote_updates_available?: number }>('webdav_push_workspace', {
@@ -374,11 +375,7 @@ export function useGithubSync() {
       }
     }
 
-    if (
-      (forceAll || settings.cloudVaultAutoSync) &&
-      settings.cloudVaultDir.trim() &&
-      (!settings.cloudVaultEncrypted || settings.cloudVaultPassphrase.trim())
-    ) {
+    if (pushTargets.cloudVault) {
       ranAnyCloudBackend = true;
       try {
         const res = await invoke<{ uploaded?: number; remote_updates_available?: number }>('cloud_vault_push_workspace', {
@@ -402,27 +399,9 @@ export function useGithubSync() {
       }
     }
 
-    const effectiveApiToken =
-      settings.cloudApiProvider === 'r2'
-        ? settings.cloudR2Endpoint.trim() &&
-          settings.cloudR2Bucket.trim() &&
-          settings.cloudR2AccessKeyId.trim() &&
-          settings.cloudR2SecretAccessKey.trim()
-          ? JSON.stringify({
-              endpoint: settings.cloudR2Endpoint.trim(),
-              bucket: settings.cloudR2Bucket.trim(),
-              access_key_id: settings.cloudR2AccessKeyId.trim(),
-              secret_access_key: settings.cloudR2SecretAccessKey.trim(),
-            })
-          : ''
-        : settings.cloudApiToken.trim();
+    const effectiveApiToken = pushTargets.effectiveApiToken;
 
-    if (
-      (forceAll || settings.cloudApiAutoSync) &&
-      effectiveApiToken &&
-      ((settings.cloudApiSyncMode === 'folder' && !settings.cloudApiEncrypted) ||
-        settings.cloudApiPassphrase.trim())
-    ) {
+    if (pushTargets.cloudApi) {
       ranAnyCloudBackend = true;
       try {
         const res = await invoke<{ uploaded?: number; remote_updates_available?: number }>('cloud_api_push_workspace', {

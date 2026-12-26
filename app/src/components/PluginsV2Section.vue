@@ -607,6 +607,9 @@ async function handleTestPluginConnection(pl: InstalledPluginV2Info) {
         readAssetBase64: async () => {
           throw new Error('Asset reads are disabled during connection tests');
         },
+        onPhase: (phase) => {
+          if (!isStale()) log.info('sandbox', `phase -> ${phase}`);
+        },
       },
     })) as { success?: boolean; message?: string } | null;
     if (isStale()) return;
@@ -625,17 +628,30 @@ async function handleTestPluginConnection(pl: InstalledPluginV2Info) {
     else log.error('done', message);
     const hint = ok ? undefined : inferPublishConfigHint(id, message, log.lastHttpStatus, settings.language);
     if (hint) log.info('hint', hint);
-    const report = log.formatReport({ success: ok, status: ok ? 'ok' : 'failed', message });
+    const outcome = { success: ok, status: ok ? 'ok' : 'failed', message };
+    log.persistToAppLog(outcome);
+    const report = log.formatReport(outcome);
     testResults.value = { ...testResults.value, [id]: { ok, message, hint, logs: [...log.entries], report } };
     if (ok) toasts.success(message);
     else toasts.error(message);
   } catch (err) {
-    if (isStale() || controller.signal.aborted) return;
+    if (controller.signal.aborted) {
+      log.warn('cancelled', 'Connection test aborted before completion');
+      log.persistToAppLog({
+        success: false,
+        status: 'cancelled',
+        message: 'Connection test cancelled before completion',
+      });
+      return;
+    }
+    if (isStale()) return;
     const message = redactPublishText(err instanceof Error ? err.message : String(err), extraSecrets, 600);
     log.error('done', message);
     const hint = inferPublishConfigHint(id, message, log.lastHttpStatus, settings.language);
     if (hint) log.info('hint', hint);
-    const report = log.formatReport({ success: false, status: 'failed', message });
+    const outcome = { success: false, status: 'failed', message };
+    log.persistToAppLog(outcome);
+    const report = log.formatReport(outcome);
     testResults.value = { ...testResults.value, [id]: { ok: false, message, hint, logs: [...log.entries], report } };
     toasts.error(message);
   } finally {

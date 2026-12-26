@@ -1375,6 +1375,7 @@ async function processPlainLiveRenderedBlocks(onlyBlockIndex?: number) {
       source: block.text,
       from: block.start,
       to: textEnd,
+      filePath: props.tab.filePath ?? undefined,
       isReadOnly: () => false,
       commitMarkdown: (markdown, nextFocus) => {
         const nextCaret = nextFocus
@@ -1422,7 +1423,7 @@ async function processPlainLiveRenderedBlocks(onlyBlockIndex?: number) {
         renderEl.addEventListener('mousedown', (ev: MouseEvent) => {
           if (ev.button !== 0) return;
           const target = ev.target as Element | null;
-          if (target?.closest?.('a')) return;
+          if (target?.closest?.('a') && !target.closest('.cm-live-table__cell--editing')) return;
           const cell = target?.closest?.('th, td') as HTMLTableCellElement | null;
           const currentHandle = plainTableHandles.get(renderEl);
           const beginState = cell ? currentHandle?.begin(ev, cell) : false;

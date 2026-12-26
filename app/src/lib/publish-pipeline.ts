@@ -545,6 +545,14 @@ export async function executePublish(options: {
     if (configHint) {
       log.info('hint', configHint);
     }
+    const outcomeSummary = {
+      success: cancelled ? false : res.success,
+      status: cancelled ? 'cancelled' : res.status,
+      message: cleanMsg,
+    };
+    // #981 — Always persist redacted publish logs to SoloMD's daily log file so
+    // users can retrieve them even after closing the publish modal.
+    log.persistToAppLog(outcomeSummary);
     return {
       ...res,
       success: cancelled ? false : res.success,
@@ -552,11 +560,7 @@ export async function executePublish(options: {
       cancelled: cancelled || undefined,
       message: cleanMsg,
       logs: [...log.entries],
-      diagnosticReport: log.formatReport({
-        success: cancelled ? false : res.success,
-        status: cancelled ? 'cancelled' : res.status,
-        message: cleanMsg,
-      }),
+      diagnosticReport: log.formatReport(outcomeSummary),
       configHint,
     };
   };
@@ -656,6 +660,9 @@ export async function executePublish(options: {
           },
           onToast: (msg) => {
             if (!signal?.aborted) onToast?.(msg);
+          },
+          onPhase: (phase) => {
+            if (!signal?.aborted) log.info('sandbox', `phase -> ${phase}`);
           },
         },
       })) as Record<string, unknown> | null;

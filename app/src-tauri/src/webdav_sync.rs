@@ -663,7 +663,7 @@ pub fn sync_get_workspace_shard_info(workspace: String) -> Result<WorkspaceShard
     let ws = validate_workspace_dir(&workspace, "Open a workspace folder first")?;
     let client_id = get_or_create_workspace_client_id(&ws);
     let shard_filename = shard_manifest_filename(&client_id);
-    let base = read_local_base_manifest(&ws);
+    let base = read_latest_local_base_manifest(&ws);
     Ok(WorkspaceShardInfo {
         client_id,
         shard_filename,
@@ -677,6 +677,39 @@ fn pending_local_push_marker_path(workspace: &Path) -> PathBuf {
     workspace.join(SYNC_META_DIR).join("pending-push.json")
 }
 
+fn sanitize_sync_backend_segment(backend: &str) -> String {
+    backend
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn pending_local_push_marker_path_for_backend(workspace: &Path, backend: &str) -> PathBuf {
+    let safe = sanitize_sync_backend_segment(backend);
+    workspace
+        .join(SYNC_META_DIR)
+        .join(format!("pending-push_{safe}.json"))
+}
+
+fn has_any_scoped_pending_push(workspace: &Path) -> bool {
+    let meta_dir = workspace.join(SYNC_META_DIR);
+    let Ok(rd) = std::fs::read_dir(&meta_dir) else {
+        return false;
+    };
+    rd.flatten().any(|entry| {
+        let name = entry.file_name().to_string_lossy().to_string();
+        name.starts_with("pending-push_") && name.ends_with(".json") && entry.path().is_file()
+    })
+}
+
 pub fn mark_pending_local_push(workspace: &Path, reason: Option<&str>) {
     let marker = pending_local_push_marker_path(workspace);
     if let Some(parent) = marker.parent() {
@@ -688,7 +721,40 @@ pub fn mark_pending_local_push(workspace: &Path, reason: Option<&str>) {
         "updated_at": now_unix_secs(),
     });
     if let Ok(bytes) = serde_json::to_vec(&payload) {
-        let _ = std::fs::write(&marker, bytes);
+        let _ = std::fs::write(&marker, &bytes);
+        // #979 — Fan out per-backend pending markers for every known baseline so
+        // pushing one backend never clears another backend's delete-protection guard.
+        let meta_dir = workspace.join(SYNC_META_DIR);
+        if let Ok(rd) = std::fs::read_dir(&meta_dir) {
+            for entry in rd.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if let Some(stem) = name
+                    .strip_prefix("local_base_")
+                    .and_then(|s| s.strip_suffix(".json"))
+                {
+                    let scoped = pending_local_push_marker_path_for_backend(workspace, stem);
+                    let _ = std::fs::write(&scoped, &bytes);
+                }
+            }
+        }
+    }
+}
+
+pub fn mark_pending_local_push_for_backend(workspace: &Path, backend: &str, reason: Option<&str>) {
+    let marker = pending_local_push_marker_path(workspace);
+    let scoped = pending_local_push_marker_path_for_backend(workspace, backend);
+    if let Some(parent) = marker.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let payload = serde_json::json!({
+        "pending": true,
+        "backend": backend,
+        "reason": reason.unwrap_or("本地修改待同步上传"),
+        "updated_at": now_unix_secs(),
+    });
+    if let Ok(bytes) = serde_json::to_vec(&payload) {
+        let _ = std::fs::write(&marker, &bytes);
+        let _ = std::fs::write(&scoped, &bytes);
     }
 }
 
@@ -697,10 +763,32 @@ pub fn clear_pending_local_push(workspace: &Path) {
     if marker.exists() {
         let _ = std::fs::remove_file(marker);
     }
+    let meta_dir = workspace.join(SYNC_META_DIR);
+    if let Ok(rd) = std::fs::read_dir(&meta_dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("pending-push_") && name.ends_with(".json") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+pub fn clear_pending_local_push_for_backend(workspace: &Path, backend: &str) {
+    let scoped = pending_local_push_marker_path_for_backend(workspace, backend);
+    if scoped.exists() {
+        let _ = std::fs::remove_file(scoped);
+    }
+    if !has_any_scoped_pending_push(workspace) {
+        let marker = pending_local_push_marker_path(workspace);
+        if marker.exists() {
+            let _ = std::fs::remove_file(marker);
+        }
+    }
 }
 
 pub fn has_pending_local_push(workspace: &Path) -> bool {
-    pending_local_push_marker_path(workspace).is_file()
+    pending_local_push_marker_path(workspace).is_file() || has_any_scoped_pending_push(workspace)
 }
 
 #[tauri::command]
@@ -1230,6 +1318,48 @@ fn version_slot_dir(workspace: &Path, rel_path: &str) -> PathBuf {
         .join(format!("{safe_leaf}_{path_hash}"))
 }
 
+fn local_base_manifest_path_for_backend(workspace: &Path, backend: &str) -> PathBuf {
+    let safe: String = backend
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    workspace
+        .join(SYNC_META_DIR)
+        .join(format!("local_base_{safe}.json"))
+}
+
+fn canonical_base_backend_key(backend: &str, provider: Option<&str>) -> String {
+    let normalized = backend.trim().to_ascii_lowercase();
+    match normalized.as_str() {
+        "cloud_vault" | "local_vault" => "local_vault".to_string(),
+        "cloud_api" => {
+            if let Some(p) = provider.map(str::trim).filter(|s| !s.is_empty()) {
+                format!("cloud_api_{}", p.to_ascii_lowercase())
+            } else {
+                "cloud_api".to_string()
+            }
+        }
+        _ => normalized,
+    }
+}
+
+fn has_any_scoped_local_base(workspace: &Path) -> bool {
+    let meta_dir = workspace.join(SYNC_META_DIR);
+    let Ok(rd) = std::fs::read_dir(&meta_dir) else {
+        return false;
+    };
+    rd.flatten().any(|entry| {
+        let name = entry.file_name().to_string_lossy().to_string();
+        name.starts_with("local_base_") && name.ends_with(".json") && entry.path().is_file()
+    })
+}
+
 fn read_local_base_manifest(workspace: &Path) -> Option<SyncFolderManifest> {
     let path = workspace.join(SYNC_MANIFEST_REL);
     if !path.exists() {
@@ -1240,6 +1370,54 @@ fn read_local_base_manifest(workspace: &Path) -> Option<SyncFolderManifest> {
         .and_then(|s| serde_json::from_str(&s).ok())
 }
 
+/// #979 — Isolate local sync baseline per backend (`webdav`, `local_vault`,
+/// `cloud_api_<provider>`) so pushing to one backend (e.g. a local cloud drive
+/// folder) can NEVER poison another backend's baseline and trick a follow-up
+/// pull into deleting newly created local files. Falls back read-only to the
+/// legacy shared `.solomd-sync/manifest.json` ONLY before any backend has
+/// migrated to a scoped `local_base_*.json`, so newly added backends later
+/// start with a clean `None` baseline instead of inheriting an old manifest.
+fn read_local_base_manifest_for_backend(
+    workspace: &Path,
+    backend: &str,
+) -> Option<SyncFolderManifest> {
+    let scoped = local_base_manifest_path_for_backend(workspace, backend);
+    if scoped.exists() {
+        return std::fs::read_to_string(&scoped)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok());
+    }
+    if has_any_scoped_local_base(workspace) {
+        return None;
+    }
+    read_local_base_manifest(workspace)
+}
+
+fn read_latest_local_base_manifest(workspace: &Path) -> Option<SyncFolderManifest> {
+    let meta_dir = workspace.join(SYNC_META_DIR);
+    let mut best: Option<(std::time::SystemTime, SyncFolderManifest)> = None;
+    if let Ok(rd) = std::fs::read_dir(&meta_dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("local_base_") && name.ends_with(".json") {
+                let mtime = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                if let Ok(raw) = std::fs::read_to_string(entry.path()) {
+                    if let Ok(manifest) = serde_json::from_str::<SyncFolderManifest>(&raw) {
+                        if best.as_ref().map(|(t, _)| mtime >= *t).unwrap_or(true) {
+                            best = Some((mtime, manifest));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, m)| m)
+        .or_else(|| read_local_base_manifest(workspace))
+}
+
 fn write_local_base_manifest(workspace: &Path, manifest: &SyncFolderManifest) {
     let path = workspace.join(SYNC_MANIFEST_REL);
     if let Some(parent) = path.parent() {
@@ -1247,6 +1425,28 @@ fn write_local_base_manifest(workspace: &Path, manifest: &SyncFolderManifest) {
     }
     if let Ok(json) = serde_json::to_string_pretty(manifest) {
         let _ = std::fs::write(&path, json);
+    }
+}
+
+fn write_local_base_manifest_for_backend(
+    workspace: &Path,
+    backend: &str,
+    manifest: &SyncFolderManifest,
+) {
+    let path = local_base_manifest_path_for_backend(workspace, backend);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(manifest) {
+        if std::fs::write(&path, json).is_ok() {
+            // Archive the legacy shared manifest once the first scoped baseline is written
+            // so future newly-added backends never inherit another backend's legacy baseline.
+            let legacy = workspace.join(SYNC_MANIFEST_REL);
+            if legacy.is_file() {
+                let archived = workspace.join(SYNC_META_DIR).join("manifest.legacy.json");
+                let _ = std::fs::rename(&legacy, &archived);
+            }
+        }
     }
 }
 
@@ -2084,8 +2284,25 @@ fn compute_file_sha256_cached(
     Ok((sha, len, false, Some(bytes)))
 }
 
+#[cfg(test)]
 fn write_local_base_manifest_after_pull(
     workspace: &Path,
+    remote_manifest: &SyncFolderManifest,
+    local_base: Option<&SyncFolderManifest>,
+    downloaded_or_matched: &HashSet<String>,
+) {
+    write_local_base_manifest_after_pull_for_backend(
+        workspace,
+        None,
+        remote_manifest,
+        local_base,
+        downloaded_or_matched,
+    );
+}
+
+fn write_local_base_manifest_after_pull_for_backend(
+    workspace: &Path,
+    backend: Option<&str>,
     remote_manifest: &SyncFolderManifest,
     local_base: Option<&SyncFolderManifest>,
     downloaded_or_matched: &HashSet<String>,
@@ -2103,7 +2320,10 @@ fn write_local_base_manifest_after_pull(
     // `remote_manifest`: once remotely deleted/moved, unmodified local copies
     // are cleaned up and locally edited copies become unsynced local files.
     updated.files = files;
-    write_local_base_manifest(workspace, &updated);
+    match backend {
+        Some(b) => write_local_base_manifest_for_backend(workspace, b, &updated),
+        None => write_local_base_manifest(workspace, &updated),
+    }
 }
 
 
@@ -2502,8 +2722,25 @@ fn resolve_pull_tree_order_bytes(
 /// `local_base[X]` stayed stuck at V7, causing Push #2 seconds later to see
 /// `base_sha (V7) != remote_sha (V8)` and falsely fire multi-device overwrite
 /// protection against our own upload!
+#[cfg(test)]
 fn write_local_base_manifest_after_push(
     workspace: &Path,
+    remote_manifest: &SyncFolderManifest,
+    local_base: Option<&SyncFolderManifest>,
+    uploaded_rels: &HashSet<String>,
+) {
+    write_local_base_manifest_after_push_for_backend(
+        workspace,
+        None,
+        remote_manifest,
+        local_base,
+        uploaded_rels,
+    );
+}
+
+fn write_local_base_manifest_after_push_for_backend(
+    workspace: &Path,
+    backend: Option<&str>,
     remote_manifest: &SyncFolderManifest,
     local_base: Option<&SyncFolderManifest>,
     uploaded_rels: &HashSet<String>,
@@ -2608,8 +2845,16 @@ fn write_local_base_manifest_after_push(
         }
     }
     updated.dirs = next_dirs;
-    write_local_base_manifest(workspace, &updated);
-    clear_pending_local_push(workspace);
+    match backend {
+        Some(b) => {
+            write_local_base_manifest_for_backend(workspace, b, &updated);
+            clear_pending_local_push_for_backend(workspace, b);
+        }
+        None => {
+            write_local_base_manifest(workspace, &updated);
+            clear_pending_local_push(workspace);
+        }
+    }
 }
 
 /// #782 — Pre-flight cloud manifest check before running Repair Upload:
@@ -5703,7 +5948,7 @@ pub async fn webdav_push_workspace(
 ) -> Result<WebdavSyncResult, String> {
     set_sync_app_handle(&app);
     if let Ok(ws) = validate_workspace_dir(&workspace, "") {
-        mark_pending_local_push(&ws, trigger_reason.as_deref());
+        mark_pending_local_push_for_backend(&ws, "webdav", trigger_reason.as_deref());
     }
     let ws_copy = workspace.clone();
     let res = webdav_push_workspace_inner(
@@ -5723,7 +5968,7 @@ pub async fn webdav_push_workspace(
     .await;
     if res.is_ok() {
         if let Ok(ws) = validate_workspace_dir(&ws_copy, "") {
-            clear_pending_local_push(&ws);
+            clear_pending_local_push_for_backend(&ws, "webdav");
         }
     }
     finalize_sync_command_result("webdav", "push", res)
@@ -5822,7 +6067,7 @@ async fn webdav_push_workspace_inner(
         None
     };
 
-    let local_base = read_local_base_manifest(&ws_path);
+    let local_base = read_local_base_manifest_for_backend(&ws_path, "webdav");
     let this_client_id = get_or_create_workspace_client_id(&ws_path);
 
     // #757 (v5.5) — Fetch & merge `.solomd-sync/manifest.json` + all `manifest_<id>.json` shards
@@ -6414,7 +6659,7 @@ async fn webdav_push_workspace_inner(
     folder_manifest.renames = next_renames;
     folder_manifest.writer_client_id = Some(this_client_id.clone());
 
-    write_local_base_manifest_after_push(&ws_path, &folder_manifest, local_base.as_ref(), &uploaded_rels);
+    write_local_base_manifest_after_push_for_backend(&ws_path, Some("webdav"), &folder_manifest, local_base.as_ref(), &uploaded_rels);
     if ensure_remote_dir(
         &client,
         &url,
@@ -6598,7 +6843,7 @@ async fn webdav_pull_workspace_inner(
             remote_to_entry.insert(entry.remote_rel.clone(), entry.clone());
         }
     }
-    let local_base = read_local_base_manifest(&ws_path);
+    let local_base = read_local_base_manifest_for_backend(&ws_path, "webdav");
 
     // Breadth-first `Depth: 1` traversal (works on all WebDAV servers including
     // 坚果云 Nutstore and Nextcloud, which reject `Depth: infinity`).
@@ -6834,7 +7079,7 @@ async fn webdav_pull_workspace_inner(
         );
         conflicts += rename_conflicts;
         let _ = sync_local_dirs_from_manifest(&ws_path, fm, local_base.as_ref(), "webdav");
-        write_local_base_manifest_after_pull(&ws_path, fm, local_base.as_ref(), &downloaded_or_matched);
+        write_local_base_manifest_after_pull_for_backend(&ws_path, Some("webdav"), fm, local_base.as_ref(), &downloaded_or_matched);
     }
 
     let conflict_note = if conflicts > 0 {
@@ -6994,6 +7239,37 @@ pub fn cloud_vault_push_full_options_inner(
         }
     }
 
+    // #980 — Do not silently recreate an uninstalled cloud-drive root (e.g.
+    // `C:\Users\alice\OneDrive` or `C:\Users\alice\OneDrive\SoloMD`) when
+    // `vault_dir` does not exist on disk.
+    if vault_dir.is_file() {
+        return Err(format!(
+            "网盘同步路径是文件而非目录，无法同步：{}",
+            vault_dir.display()
+        ));
+    }
+    if !vault_dir.exists() {
+        let parent_is_dir = vault_dir.parent().map(|p| p.is_dir()).unwrap_or(false);
+        let leaf_low = vault_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let is_cloud_drive_root = leaf_low == "onedrive"
+            || leaf_low.starts_with("onedrive - ")
+            || leaf_low == "icloud drive"
+            || leaf_low == "dropbox"
+            || leaf_low == "google drive"
+            || leaf_low == "nutstore"
+            || leaf_low == "坚果云";
+        if !parent_is_dir || is_cloud_drive_root {
+            return Err(format!(
+                "网盘同步目录不存在（网盘客户端可能未安装或已卸载）：{}",
+                vault_dir.display()
+            ));
+        }
+    }
+
     let target_root = if auto_workspace_subdir {
         let ws_name = workspace_folder_name(workspace);
         if vault_dir.file_name().and_then(|n| n.to_str()) == Some(ws_name.as_str()) {
@@ -7028,7 +7304,7 @@ pub fn cloud_vault_push_full_options_inner(
         None
     };
 
-    let local_base = read_local_base_manifest(workspace);
+    let local_base = read_local_base_manifest_for_backend(workspace, "local_vault");
     let merged_remote_manifest = read_merged_local_vault_manifest(&target_root);
     let remote_had_manifest = merged_remote_manifest.is_some();
     let mut folder_manifest: SyncFolderManifest = merged_remote_manifest.unwrap_or_else(|| SyncFolderManifest {
@@ -7394,7 +7670,7 @@ pub fn cloud_vault_push_full_options_inner(
     folder_manifest.writer_client_id = Some(this_client_id.clone());
 
     write_sharded_local_vault_manifest(&target_root, &folder_manifest, &this_client_id);
-    write_local_base_manifest_after_push(workspace, &folder_manifest, local_base.as_ref(), &uploaded_rels);
+    write_local_base_manifest_after_push_for_backend(workspace, Some("local_vault"), &folder_manifest, local_base.as_ref(), &uploaded_rels);
 
     // Sync & union-merge version history snapshots between local workspace and cloud drive folder
     sync_versions_dir_between(
@@ -7524,7 +7800,7 @@ pub fn cloud_vault_pull_options_inner(
         None
     };
 
-    let local_base = read_local_base_manifest(workspace);
+    let local_base = read_local_base_manifest_for_backend(workspace, "local_vault");
     let folder_manifest: Option<SyncFolderManifest> = read_merged_local_vault_manifest(&target_root);
 
     // Map remote_rel (without .enc) -> local_rel from manifest if available
@@ -7706,7 +7982,7 @@ pub fn cloud_vault_pull_options_inner(
         dir_tombstones: BTreeMap::new(),
         writer_client_id: None,
     };
-    write_local_base_manifest(workspace, &updated_base);
+    write_local_base_manifest_for_backend(workspace, "local_vault", &updated_base);
 
     // Also pull & union-merge version snapshots between the cloud drive folder and local workspace
     sync_versions_dir_between(
@@ -7751,7 +8027,7 @@ pub async fn cloud_vault_push_workspace(
     set_sync_app_handle(&app);
     log_sync_trigger_reason("local_vault", "push", trigger_reason.as_deref());
     if let Ok(ws) = validate_workspace_dir(&workspace, "") {
-        mark_pending_local_push(&ws, trigger_reason.as_deref());
+        mark_pending_local_push_for_backend(&ws, "local_vault", trigger_reason.as_deref());
     }
     let ws_copy = workspace.clone();
     let res = tauri::async_runtime::spawn_blocking(move || {
@@ -7772,7 +8048,7 @@ pub async fn cloud_vault_push_workspace(
     .and_then(|inner| inner);
     if res.is_ok() {
         if let Ok(ws) = validate_workspace_dir(&ws_copy, "") {
-            clear_pending_local_push(&ws);
+            clear_pending_local_push_for_backend(&ws, "local_vault");
         }
     }
     finalize_sync_command_result("local_vault", "push", res)
@@ -10418,7 +10694,7 @@ async fn baidu_push_folder(
         writer_client_id: None,
     });
 
-    let local_base = read_local_base_manifest(workspace);
+    let local_base = read_local_base_manifest_for_backend(workspace, "cloud_api_baidu");
     let this_client_id = get_or_create_workspace_client_id(workspace);
 
     // #782 — Repair Upload pre-flight check: verify remote manifest has NO unpulled updates
@@ -11297,7 +11573,7 @@ async fn baidu_push_folder(
     }
 
     let t_base = std::time::Instant::now();
-    write_local_base_manifest_after_push(workspace, &manifest, local_base.as_ref(), &uploaded_rels);
+    write_local_base_manifest_after_push_for_backend(workspace, Some("cloud_api_baidu"), &manifest, local_base.as_ref(), &uploaded_rels);
     append_sync_log(
         "cloud_api",
         "push",
@@ -11521,7 +11797,7 @@ async fn baidu_pull_folder(
     );
     let manifest_opt = manifest_report.manifest;
 
-    let local_base = read_local_base_manifest(workspace);
+    let local_base = read_local_base_manifest_for_backend(workspace, "cloud_api_baidu");
     let is_encrypted = manifest_opt
         .as_ref()
         .map(|m| m.encrypted)
@@ -12021,7 +12297,7 @@ async fn baidu_pull_folder(
         );
         created_dirs = c_dirs;
         removed_dirs = r_dirs;
-        write_local_base_manifest_after_pull(workspace, m, local_base.as_ref(), &downloaded_or_matched);
+        write_local_base_manifest_after_pull_for_backend(workspace, Some("cloud_api_baidu"), m, local_base.as_ref(), &downloaded_or_matched);
     }
 
     append_sync_log(
@@ -12152,7 +12428,7 @@ async fn onedrive_push_folder(
         "https://graph.microsoft.com/v1.0/me/drive/root:/{}:/content",
         encode_rel_segments(&manifest_rel)
     );
-    let local_base = read_local_base_manifest(workspace);
+    let local_base = read_local_base_manifest_for_backend(workspace, "cloud_api_onedrive");
     let this_client_id = get_or_create_workspace_client_id(workspace);
 
     let merged_remote = onedrive_fetch_merged_manifest(client, token, &ws_remote_root, &this_client_id).await;
@@ -12403,7 +12679,7 @@ async fn onedrive_push_folder(
             .send()
             .await;
     }
-    write_local_base_manifest_after_push(workspace, &manifest, local_base.as_ref(), &uploaded_rels);
+    write_local_base_manifest_after_push_for_backend(workspace, Some("cloud_api_onedrive"), &manifest, local_base.as_ref(), &uploaded_rels);
 
     if !conflict_blocked.is_empty() {
         let err_msg = format_push_conflict_error_detailed(&conflict_blocked, &rename_conflicts, uploaded);
@@ -12452,7 +12728,7 @@ async fn onedrive_pull_folder(
         None
     };
 
-    let local_base = read_local_base_manifest(workspace);
+    let local_base = read_local_base_manifest_for_backend(workspace, "cloud_api_onedrive");
     let mut downloaded_or_matched: HashSet<String> = HashSet::new();
     let mut downloaded = 0usize;
     let mut skipped = 0usize;
@@ -12574,7 +12850,7 @@ async fn onedrive_pull_folder(
     );
     conflicts += rename_conflicts;
     let _ = sync_local_dirs_from_manifest(workspace, &manifest, local_base.as_ref(), "cloud_api");
-    write_local_base_manifest_after_pull(workspace, &manifest, local_base.as_ref(), &downloaded_or_matched);
+    write_local_base_manifest_after_pull_for_backend(workspace, Some("cloud_api_onedrive"), &manifest, local_base.as_ref(), &downloaded_or_matched);
     let conflict_note = if conflicts > 0 {
         format!("，检测到 {conflicts} 处多端并发修改并已生成冲突副本")
     } else {
@@ -12680,7 +12956,7 @@ async fn dropbox_push_folder(
     let ws_remote_root =
         resolve_remote_workspace_dir("dropbox", remote_dir, workspace, auto_workspace_subdir);
     let manifest_path = format!("{ws_remote_root}/{SYNC_MANIFEST_REL}");
-    let local_base = read_local_base_manifest(workspace);
+    let local_base = read_local_base_manifest_for_backend(workspace, "cloud_api_dropbox");
     let this_client_id = get_or_create_workspace_client_id(workspace);
 
     let merged_remote = dropbox_fetch_merged_manifest(client, token, &ws_remote_root, &this_client_id).await;
@@ -12946,7 +13222,7 @@ async fn dropbox_push_folder(
             .send()
             .await;
     }
-    write_local_base_manifest_after_push(workspace, &manifest, local_base.as_ref(), &uploaded_rels);
+    write_local_base_manifest_after_push_for_backend(workspace, Some("cloud_api_dropbox"), &manifest, local_base.as_ref(), &uploaded_rels);
 
     if !conflict_blocked.is_empty() {
         let err_msg = format_push_conflict_error_detailed(&conflict_blocked, &rename_conflicts, uploaded);
@@ -12995,7 +13271,7 @@ async fn dropbox_pull_folder(
         None
     };
 
-    let local_base = read_local_base_manifest(workspace);
+    let local_base = read_local_base_manifest_for_backend(workspace, "cloud_api_dropbox");
     let mut downloaded_or_matched: HashSet<String> = HashSet::new();
     let mut downloaded = 0usize;
     let mut skipped = 0usize;
@@ -13115,7 +13391,7 @@ async fn dropbox_pull_folder(
     );
     conflicts += rename_conflicts;
     let _ = sync_local_dirs_from_manifest(workspace, &manifest, local_base.as_ref(), "cloud_api");
-    write_local_base_manifest_after_pull(workspace, &manifest, local_base.as_ref(), &downloaded_or_matched);
+    write_local_base_manifest_after_pull_for_backend(workspace, Some("cloud_api_dropbox"), &manifest, local_base.as_ref(), &downloaded_or_matched);
     let conflict_note = if conflicts > 0 {
         format!("，检测到 {conflicts} 处多端并发修改并已生成冲突副本")
     } else {
@@ -13424,7 +13700,7 @@ async fn alipan_push_folder(
         None
     };
 
-    let local_base = read_local_base_manifest(workspace);
+    let local_base = read_local_base_manifest_for_backend(workspace, "cloud_api_alipan");
     let remote_had_manifest = !manifest.files.is_empty()
         || !manifest.dirs.is_empty()
         || !manifest.tombstones.is_empty()
@@ -13650,7 +13926,7 @@ async fn alipan_push_folder(
         )
         .await;
     }
-    write_local_base_manifest_after_push(workspace, &manifest, local_base.as_ref(), &uploaded_rels);
+    write_local_base_manifest_after_push_for_backend(workspace, Some("cloud_api_alipan"), &manifest, local_base.as_ref(), &uploaded_rels);
 
     if !conflict_blocked.is_empty() {
         let err_msg = format_push_conflict_error_detailed(&conflict_blocked, &rename_conflicts, uploaded);
@@ -13709,7 +13985,7 @@ async fn alipan_pull_folder(
         None
     };
 
-    let local_base = read_local_base_manifest(workspace);
+    let local_base = read_local_base_manifest_for_backend(workspace, "cloud_api_alipan");
     let mut downloaded_or_matched: HashSet<String> = HashSet::new();
     let mut downloaded = 0usize;
     let mut skipped = 0usize;
@@ -13835,7 +14111,7 @@ async fn alipan_pull_folder(
     );
     conflicts += rename_conflicts;
     let _ = sync_local_dirs_from_manifest(workspace, &manifest, local_base.as_ref(), "cloud_api");
-    write_local_base_manifest_after_pull(workspace, &manifest, local_base.as_ref(), &downloaded_or_matched);
+    write_local_base_manifest_after_pull_for_backend(workspace, Some("cloud_api_alipan"), &manifest, local_base.as_ref(), &downloaded_or_matched);
     let conflict_note = if conflicts > 0 {
         format!("，检测到 {conflicts} 处多端并发修改并已生成冲突副本")
     } else {
@@ -14188,7 +14464,7 @@ async fn gdrive_push_folder(
         None
     };
 
-    let local_base = read_local_base_manifest(workspace);
+    let local_base = read_local_base_manifest_for_backend(workspace, "cloud_api_gdrive");
     let remote_had_manifest = !manifest.files.is_empty()
         || !manifest.dirs.is_empty()
         || !manifest.tombstones.is_empty()
@@ -14412,7 +14688,7 @@ async fn gdrive_push_folder(
         )
         .await;
     }
-    write_local_base_manifest_after_push(workspace, &manifest, local_base.as_ref(), &uploaded_rels);
+    write_local_base_manifest_after_push_for_backend(workspace, Some("cloud_api_gdrive"), &manifest, local_base.as_ref(), &uploaded_rels);
 
     if !conflict_blocked.is_empty() {
         let err_msg = format_push_conflict_error_detailed(&conflict_blocked, &rename_conflicts, uploaded);
@@ -14469,7 +14745,7 @@ async fn gdrive_pull_folder(
         None
     };
 
-    let local_base = read_local_base_manifest(workspace);
+    let local_base = read_local_base_manifest_for_backend(workspace, "cloud_api_gdrive");
     let mut downloaded_or_matched: HashSet<String> = HashSet::new();
     let mut downloaded = 0usize;
     let mut skipped = 0usize;
@@ -14595,7 +14871,7 @@ async fn gdrive_pull_folder(
     );
     conflicts += rename_conflicts;
     let _ = sync_local_dirs_from_manifest(workspace, &manifest, local_base.as_ref(), "cloud_api");
-    write_local_base_manifest_after_pull(workspace, &manifest, local_base.as_ref(), &downloaded_or_matched);
+    write_local_base_manifest_after_pull_for_backend(workspace, Some("cloud_api_gdrive"), &manifest, local_base.as_ref(), &downloaded_or_matched);
     let conflict_note = if conflicts > 0 {
         format!("，检测到 {conflicts} 处多端并发修改并已生成冲突副本")
     } else {
@@ -15101,7 +15377,7 @@ async fn r2_push_folder(
         None
     };
 
-    let local_base = read_local_base_manifest(workspace);
+    let local_base = read_local_base_manifest_for_backend(workspace, "cloud_api_r2");
     let remote_had_manifest = !manifest.files.is_empty()
         || !manifest.dirs.is_empty()
         || !manifest.tombstones.is_empty()
@@ -15284,7 +15560,7 @@ async fn r2_push_folder(
         let _ = r2_put_object(client, &creds, &shard_key, m_bytes.clone()).await;
         let _ = r2_put_object(client, &creds, &manifest_key, m_bytes).await;
     }
-    write_local_base_manifest_after_push(workspace, &manifest, local_base.as_ref(), &uploaded_rels);
+    write_local_base_manifest_after_push_for_backend(workspace, Some("cloud_api_r2"), &manifest, local_base.as_ref(), &uploaded_rels);
 
     if !conflict_blocked.is_empty() {
         let err_msg = format_push_conflict_error_detailed(&conflict_blocked, &rename_conflicts, uploaded);
@@ -15347,7 +15623,7 @@ async fn r2_pull_folder(
         None
     };
 
-    let local_base = read_local_base_manifest(workspace);
+    let local_base = read_local_base_manifest_for_backend(workspace, "cloud_api_r2");
     let mut downloaded_or_matched: HashSet<String> = HashSet::new();
     let mut downloaded = 0usize;
     let mut skipped = 0usize;
@@ -15458,7 +15734,7 @@ async fn r2_pull_folder(
     );
     conflicts += rename_conflicts;
     let _ = sync_local_dirs_from_manifest(workspace, &manifest, local_base.as_ref(), "cloud_api");
-    write_local_base_manifest_after_pull(workspace, &manifest, local_base.as_ref(), &downloaded_or_matched);
+    write_local_base_manifest_after_pull_for_backend(workspace, Some("cloud_api_r2"), &manifest, local_base.as_ref(), &downloaded_or_matched);
     let conflict_note = if conflicts > 0 {
         format!("，检测到 {conflicts} 处多端并发修改并已生成冲突副本")
     } else {
@@ -15492,8 +15768,9 @@ pub async fn cloud_api_push_workspace(
     trigger_reason: Option<String>,
 ) -> Result<WebdavSyncResult, String> {
     set_sync_app_handle(&app);
+    let base_key = canonical_base_backend_key("cloud_api", Some(&provider));
     if let Ok(ws) = validate_workspace_dir(&workspace, "") {
-        mark_pending_local_push(&ws, trigger_reason.as_deref());
+        mark_pending_local_push_for_backend(&ws, &base_key, trigger_reason.as_deref());
     }
     let ws_copy = workspace.clone();
     let res = cloud_api_push_workspace_inner(
@@ -15513,7 +15790,7 @@ pub async fn cloud_api_push_workspace(
     .await;
     if res.is_ok() {
         if let Ok(ws) = validate_workspace_dir(&ws_copy, "") {
-            clear_pending_local_push(&ws);
+            clear_pending_local_push_for_backend(&ws, &base_key);
         }
     }
     finalize_sync_command_result("cloud_api", "push", res)
@@ -15928,16 +16205,31 @@ pub fn sync_check_local_unsynced_under_path(
     workspace: String,
     target_path: String,
     is_dir: bool,
+    backends: Option<Vec<String>>,
 ) -> Result<LocalUnsyncedCheckResult, String> {
     let ws = validate_workspace_dir(&workspace, "Workspace not found")?;
     let has_pending_push = has_pending_local_push(&ws);
-    let Some(local_base) = read_local_base_manifest(&ws) else {
+    let local_bases: Vec<SyncFolderManifest> = match backends.as_ref().filter(|v| !v.is_empty()) {
+        Some(keys) => keys
+            .iter()
+            .filter_map(|k| {
+                let canon = canonical_base_backend_key(k, None);
+                if canon.is_empty() {
+                    None
+                } else {
+                    read_local_base_manifest_for_backend(&ws, &canon)
+                }
+            })
+            .collect(),
+        None => read_latest_local_base_manifest(&ws).into_iter().collect(),
+    };
+    if local_bases.is_empty() {
         return Ok(LocalUnsyncedCheckResult {
             has_unsynced: false,
             unsynced_files: Vec::new(),
             has_pending_push,
         });
-    };
+    }
 
     let target_trimmed = target_path.trim().trim_end_matches(['/', '\\']);
     let target_p = Path::new(target_trimmed);
@@ -15989,7 +16281,10 @@ pub fn sync_check_local_unsynced_under_path(
         });
     }
 
-    let lookup_base = |rel: &str| -> Option<&SyncFileManifestEntry> {
+    fn lookup_base<'a>(
+        local_base: &'a SyncFolderManifest,
+        rel: &str,
+    ) -> Option<&'a SyncFileManifestEntry> {
         if let Some(e) = local_base.files.get(rel) {
             return Some(e);
         }
@@ -16002,7 +16297,7 @@ pub fn sync_check_local_unsynced_under_path(
                 .map(|(_, v)| v);
         }
         None
-    };
+    }
 
     let mut unsynced: Vec<String> = Vec::new();
     let dir_prefix = format!("{rel_path}/");
@@ -16024,47 +16319,73 @@ pub fn sync_check_local_unsynced_under_path(
                 continue;
             }
             seen_local.insert(if cfg!(windows) { rel.to_lowercase() } else { rel.clone() });
-            match lookup_base(&rel) {
-                None => unsynced.push(rel),
-                Some(base_entry) => {
-                    let meta_len = std::fs::metadata(&full_path).map(|m| m.len()).unwrap_or(u64::MAX);
-                    if meta_len != base_entry.size {
-                        unsynced.push(rel);
-                    } else if let Ok(bytes) = std::fs::read(&full_path) {
-                        if sha256_hex(&bytes) != base_entry.sha256 {
-                            unsynced.push(rel);
+            let meta_len = std::fs::metadata(&full_path).map(|m| m.len()).unwrap_or(u64::MAX);
+            let mut cached_sha: Option<String> = None;
+            for local_base in &local_bases {
+                match lookup_base(local_base, &rel) {
+                    None => {
+                        unsynced.push(rel.clone());
+                        break;
+                    }
+                    Some(base_entry) => {
+                        if meta_len != base_entry.size {
+                            unsynced.push(rel.clone());
+                            break;
+                        }
+                        let sha = cached_sha.get_or_insert_with(|| {
+                            std::fs::read(&full_path)
+                                .map(|b| sha256_hex(&b))
+                                .unwrap_or_default()
+                        });
+                        if !sha.is_empty() && *sha != base_entry.sha256 {
+                            unsynced.push(rel.clone());
+                            break;
                         }
                     }
                 }
             }
         }
-        // Files tracked under this folder in local_base that were deleted locally without syncing.
-        for base_rel in local_base.files.keys() {
-            let key = if cfg!(windows) {
-                base_rel.to_lowercase()
-            } else {
-                base_rel.clone()
-            };
-            if under_dir(base_rel)
-                && !is_sync_tree_meta(Path::new(base_rel))
-                && !seen_local.contains(&key)
-            {
-                unsynced.push(base_rel.clone());
+        // Files tracked under this folder in any active local_base that were deleted locally without syncing.
+        for local_base in &local_bases {
+            for base_rel in local_base.files.keys() {
+                let key = if cfg!(windows) {
+                    base_rel.to_lowercase()
+                } else {
+                    base_rel.clone()
+                };
+                if under_dir(base_rel)
+                    && !is_sync_tree_meta(Path::new(base_rel))
+                    && !seen_local.contains(&key)
+                {
+                    unsynced.push(base_rel.clone());
+                }
             }
         }
     } else if !is_sync_tree_meta(Path::new(&rel_path))
         && target_p.is_file()
         && should_sync_file(target_p)
     {
-        match lookup_base(&rel_path) {
-            None => unsynced.push(rel_path),
-            Some(base_entry) => {
-                let meta_len = std::fs::metadata(target_p).map(|m| m.len()).unwrap_or(u64::MAX);
-                if meta_len != base_entry.size {
-                    unsynced.push(rel_path);
-                } else if let Ok(bytes) = std::fs::read(target_p) {
-                    if sha256_hex(&bytes) != base_entry.sha256 {
-                        unsynced.push(rel_path);
+        let meta_len = std::fs::metadata(target_p).map(|m| m.len()).unwrap_or(u64::MAX);
+        let mut cached_sha: Option<String> = None;
+        for local_base in &local_bases {
+            match lookup_base(local_base, &rel_path) {
+                None => {
+                    unsynced.push(rel_path.clone());
+                    break;
+                }
+                Some(base_entry) => {
+                    if meta_len != base_entry.size {
+                        unsynced.push(rel_path.clone());
+                        break;
+                    }
+                    let sha = cached_sha.get_or_insert_with(|| {
+                        std::fs::read(target_p)
+                            .map(|b| sha256_hex(&b))
+                            .unwrap_or_default()
+                    });
+                    if !sha.is_empty() && *sha != base_entry.sha256 {
+                        unsynced.push(rel_path.clone());
+                        break;
                     }
                 }
             }
@@ -16100,7 +16421,8 @@ pub async fn sync_check_remote_updates_for_path(
     vault_dir: Option<String>,
 ) -> Result<RemotePathFreshnessResult, String> {
     let ws = validate_workspace_dir(&workspace, "Workspace not found")?;
-    let Some(local_base) = read_local_base_manifest(&ws) else {
+    let base_key = canonical_base_backend_key(&backend, provider.as_deref());
+    let Some(local_base) = read_local_base_manifest_for_backend(&ws, &base_key) else {
         return Ok(RemotePathFreshnessResult::default());
     };
     let target_p = Path::new(target_path.trim());
@@ -18836,20 +19158,21 @@ mod tests {
         // Simulate Push #1 finishing AFTER the user already deleted doc_4, doc_5, doc_6 & empty_dir
         // while Push #1 was uploading manifest (Push #1's remote_manifest still contains doc_4..doc_6).
         let remote_after_push1 = read_merged_local_vault_manifest(&vault_dir).unwrap();
-        let prev_base = read_local_base_manifest(&pc_a).unwrap();
+        let prev_base = read_local_base_manifest_for_backend(&pc_a, "local_vault").unwrap();
         std::fs::remove_file(pc_a.join("notes/doc_4.md")).unwrap();
         std::fs::remove_file(pc_a.join("notes/doc_5.md")).unwrap();
         std::fs::remove_file(pc_a.join("notes/doc_6.md")).unwrap();
         std::fs::remove_dir(pc_a.join("empty_dir")).unwrap();
 
-        write_local_base_manifest_after_push(
+        write_local_base_manifest_after_push_for_backend(
             &pc_a,
+            Some("local_vault"),
             &remote_after_push1,
             Some(&prev_base),
             &HashSet::new(),
         );
 
-        let base_after_push1 = read_local_base_manifest(&pc_a).unwrap();
+        let base_after_push1 = read_local_base_manifest_for_backend(&pc_a, "local_vault").unwrap();
         assert!(base_after_push1.files.contains_key("notes/doc_4.md"), "in-flight deleted doc_4 must stay in local_base");
         assert!(base_after_push1.files.contains_key("notes/doc_5.md"), "in-flight deleted doc_5 must stay in local_base");
         assert!(base_after_push1.files.contains_key("notes/doc_6.md"), "in-flight deleted doc_6 must stay in local_base");
@@ -18909,7 +19232,8 @@ mod tests {
 
         // Critical invariant (#808): PC B's local_base MUST still remember `同步测试文件_2-2.md`
         // after the blocked push so "稍后处理" + manual Pull still reconciles the rename conflict!
-        let base_after_blocked_push = read_local_base_manifest(&pc_b).unwrap();
+        let base_after_blocked_push =
+            read_local_base_manifest_for_backend(&pc_b, "local_vault").unwrap();
         assert!(
             base_after_blocked_push.files.contains_key("同步测试文件_2-2.md"),
             "blocked push must NOT wipe locally-existing remotely-renamed file from local_base"
@@ -19978,6 +20302,7 @@ mod tests {
             ws.to_string_lossy().into_owned(),
             ws.join("folder").to_string_lossy().into_owned(),
             true,
+            None,
         )
         .unwrap();
         assert!(!clean.has_unsynced);
@@ -19990,6 +20315,7 @@ mod tests {
             ws.to_string_lossy().into_owned(),
             ws.join("folder").to_string_lossy().into_owned(),
             true,
+            None,
         )
         .unwrap();
         assert!(dirty.has_unsynced);
@@ -20579,5 +20905,131 @@ mod tests {
         );
         assert_eq!(cat_plan.dir_moves.len(), 0, "reserved category root must not be dir-moved");
         assert_eq!(cat_plan.file_moves.len(), 1, "falls back cleanly to per-file move");
+    }
+
+    #[test]
+    fn issue_979_per_backend_local_base_isolation_prevents_new_file_loss() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("ws");
+        let vault_root = tmp.path().join("onedrive_parent").join("SoloMD");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::create_dir_all(vault_root.parent().unwrap()).unwrap();
+
+        // 1. Existing synced note previously pushed to Baidu (isolated baseline)
+        let old_path = ws.join("old.md");
+        std::fs::write(&old_path, "old content").unwrap();
+        let old_sha = sha256_hex(b"old content");
+        let mut baidu_remote = SyncFolderManifest::default();
+        baidu_remote.files.insert(
+            "old.md".into(),
+            SyncFileManifestEntry {
+                local_rel: "old.md".into(),
+                remote_rel: "old.md".into(),
+                sha256: old_sha.clone(),
+                size: 11,
+                updated_at: 100,
+                encrypted: false,
+                client_id: Some("ws_A".into()),
+                rev: 1,
+                prev_sha256: None,
+                crypto_aad_rel: None,
+            },
+        );
+        // Simulate legacy manifest.json existing before upgrade, then Baidu migrating first
+        write_local_base_manifest(&ws, &baidu_remote);
+        write_local_base_manifest_for_backend(&ws, "cloud_api_baidu", &baidu_remote);
+        assert!(
+            !ws.join(SYNC_MANIFEST_REL).exists(),
+            "legacy manifest.json should be archived once scoped baselines are active"
+        );
+        assert!(
+            read_local_base_manifest_for_backend(&ws, "cloud_api_r2").is_none(),
+            "newly added backend must start with None baseline instead of inheriting legacy manifest"
+        );
+
+        // 2. User creates a brand-new empty note locally (NOT yet pushed to Baidu)
+        let new_path = ws.join("new_empty.md");
+        std::fs::write(&new_path, "").unwrap();
+        let new_sha = sha256_hex(b"");
+
+        // 3. Another backend (local_vault) pushes all files (including new_empty.md)
+        let res = cloud_vault_push_options_inner(&ws, &vault_root, "", false, true, false, 5).unwrap();
+        assert!(res.uploaded >= 2);
+
+        // 4. Baidu (`cloud_api_baidu`) reads ITS OWN isolated local_base -> MUST NOT contain new_empty.md!
+        let baidu_base = read_local_base_manifest_for_backend(&ws, "cloud_api_baidu").unwrap();
+        assert!(baidu_base.files.contains_key("old.md"));
+        assert!(
+            !baidu_base.files.contains_key("new_empty.md"),
+            "local_vault push must NEVER poison cloud_api_baidu's local baseline"
+        );
+        let disp = classify_absent_from_remote_on_push_with_tombstone(
+            true,
+            "new_empty.md",
+            &new_sha,
+            baidu_base.files.get("new_empty.md").map(|e| e.sha256.as_str()),
+            None,
+            "ws_A",
+        );
+        assert_eq!(
+            disp,
+            AbsentFromRemoteDisposition::UploadNew,
+            "newly created file must be uploaded to Baidu, NEVER classified as remotely deleted"
+        );
+
+        // 5. Per-backend pre-rename unsynced check detects new_empty.md for cloud_api_baidu
+        //    even though local_vault has a newer mtime baseline that already contains it!
+        let unsynced_baidu = sync_check_local_unsynced_under_path(
+            ws.to_string_lossy().into_owned(),
+            new_path.to_string_lossy().into_owned(),
+            false,
+            Some(vec!["cloud_api_baidu".to_string()]),
+        )
+        .unwrap();
+        assert!(
+            unsynced_baidu.has_unsynced,
+            "baidu active backend must still see new_empty.md as unsynced"
+        );
+        let unsynced_vault = sync_check_local_unsynced_under_path(
+            ws.to_string_lossy().into_owned(),
+            new_path.to_string_lossy().into_owned(),
+            false,
+            Some(vec!["local_vault".to_string()]),
+        )
+        .unwrap();
+        assert!(
+            !unsynced_vault.has_unsynced,
+            "local_vault already pushed new_empty.md"
+        );
+
+        // 6. Per-backend pending-push guard: clearing local_vault does NOT clear cloud_api_baidu
+        mark_pending_local_push(&ws, Some("local delete"));
+        clear_pending_local_push_for_backend(&ws, "local_vault");
+        assert!(
+            has_pending_local_push(&ws),
+            "cloud_api_baidu still has pending push protection after local_vault clears"
+        );
+        clear_pending_local_push_for_backend(&ws, "cloud_api_baidu");
+        assert!(!has_pending_local_push(&ws));
+
+        // 7. #980 — Pushing to a missing parent (`uninstalled_onedrive/SoloMD`) OR a missing
+        //    uninstalled root (`OneDrive` under an existing home dir) both fail cleanly.
+        let ghost_nested = tmp.path().join("uninstalled_onedrive").join("SoloMD");
+        let ghost_err = cloud_vault_push_options_inner(&ws, &ghost_nested, "", false, true, false, 5);
+        assert!(ghost_err.is_err(), "must not recreate uninstalled cloud drive parent dir");
+        assert!(!ghost_nested.exists());
+
+        let ghost_root = tmp.path().join("OneDrive");
+        let root_err = cloud_vault_push_options_inner(&ws, &ghost_root, "", false, true, false, 5);
+        assert!(root_err.is_err(), "must not recreate uninstalled cloud drive root dir");
+        assert!(!ghost_root.exists());
+
+        // 8. canonical_base_backend_key trims & lowercases inputs
+        assert_eq!(canonical_base_backend_key(" Cloud_Vault ", None), "local_vault");
+        assert_eq!(canonical_base_backend_key(" WebDAV ", None), "webdav");
+        assert_eq!(
+            canonical_base_backend_key(" CLOUD_API ", Some(" Baidu ")),
+            "cloud_api_baidu"
+        );
     }
 }

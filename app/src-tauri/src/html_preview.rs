@@ -24,6 +24,15 @@ script-src 'none'; connect-src 'none'";
 const CSP_SCRIPTS: &str = "default-src 'none'; img-src data: https: blob:; \
 style-src 'unsafe-inline' https:; font-src https: data:; media-src https: data:; \
 script-src 'unsafe-inline' https: blob:; connect-src 'none'";
+/// #981 — Strict isolated CSP for the Plugin v2 Worker sandbox iframe served
+/// on `solomd-html://localhost/__plugin-sandbox` (`http://solomd-html.localhost/__plugin-sandbox`
+/// on Windows). Because this response comes from our custom protocol rather than
+/// Tauri's asset handler, Tauri never appends `'sha256-...'` hashes that would
+/// disable `'unsafe-inline'` in Chromium/WebView2, while locking `connect-src 'none'`.
+const CSP_PLUGIN_SANDBOX: &str = "default-src 'none'; script-src 'unsafe-inline' blob:; \
+worker-src blob:; connect-src 'none'; img-src 'none'; style-src 'none'; \
+frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+const PLUGIN_SANDBOX_JS: &str = include_str!("../../public/plugin-sandbox.js");
 
 struct Entry {
     html: String,
@@ -108,6 +117,19 @@ pub(crate) fn respond(path: &str) -> Response<Vec<u8>> {
     let Some(token) = token_from_path(path) else {
         return not_found();
     };
+    if token == "__plugin-sandbox" {
+        let html = format!(
+            "<!doctype html><html><head><meta charset=\"utf-8\"></head><body><script>{PLUGIN_SANDBOX_JS}</script></body></html>"
+        );
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header("Content-Type", "text/html; charset=utf-8")
+            .header("Content-Security-Policy", CSP_PLUGIN_SANDBOX)
+            .header("X-Content-Type-Options", "nosniff")
+            .header("Cache-Control", "no-store")
+            .body(html.into_bytes())
+            .unwrap_or_else(|_| not_found());
+    }
     let reg = registry().lock().unwrap_or_else(|e| e.into_inner());
     let Some(entry) = reg.entries.get(token) else {
         return not_found();
@@ -210,5 +232,33 @@ mod tests {
         for token in &tokens {
             release_html(token);
         }
+    }
+
+    #[test]
+    fn plugin_sandbox_route_serves_strict_csp_and_script() {
+        assert!(
+            !PLUGIN_SANDBOX_JS.to_ascii_lowercase().contains("</script"),
+            "plugin-sandbox.js must not contain </script so inline embedding stays valid"
+        );
+        let resp = respond("/__plugin-sandbox");
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get("content-type").unwrap(),
+            "text/html; charset=utf-8"
+        );
+        let csp = resp
+            .headers()
+            .get("content-security-policy")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("default-src 'none'"), "got: {csp}");
+        assert!(csp.contains("worker-src blob:"), "got: {csp}");
+        assert!(csp.contains("connect-src 'none'"), "got: {csp}");
+        assert!(!csp.contains("https:"), "got: {csp}");
+        assert!(!csp.contains("unsafe-eval"), "got: {csp}");
+        let body = String::from_utf8(resp.body().clone()).expect("utf8 html");
+        assert!(body.contains("v2-ready"), "body missing bridge script");
+        assert!(body.contains("v2-phase"), "body missing phase telemetry");
     }
 }

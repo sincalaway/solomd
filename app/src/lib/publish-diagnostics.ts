@@ -18,6 +18,7 @@
  */
 
 import type { InstalledPluginV2Info, PluginConfigFieldV2, UnzooStepOutcome } from './plugin-v2';
+import { appendLocalLogLines } from './app-log.ts';
 
 export interface PublishLogEntry {
   time: string;
@@ -643,6 +644,8 @@ export interface PublishLogSession {
   error: (stage: string, message: string, extra?: { httpStatus?: number; durationMs?: number }) => void;
   recordUnzooSteps: (steps?: UnzooStepOutcome[]) => void;
   formatReport: (outcome: { success: boolean; status: string; message: string }) => string;
+  /** #981 — Persist redacted summary + timeline to SoloMD's daily app log file. */
+  persistToAppLog: (outcome: { success: boolean; status: string; message: string }) => void;
 }
 
 function nowTimeStamp(): string {
@@ -714,6 +717,31 @@ export function createPublishLogSession(
       }
       lines.push('=== End of Redacted Log (Tokens, Passwords, Cookies & User Paths Removed) ===');
       return lines.join('\n');
+    },
+    persistToAppLog(outcome) {
+      const tag = `[${meta.pluginId}/${meta.mode}]`;
+      const cleanSummary = redactPublishText(outcome.message, secrets, 400);
+      const lines: string[] = [
+        `${tag} ${outcome.success ? 'SUCCESS' : 'FAILED'} (${outcome.status}): ${cleanSummary}`,
+      ];
+      // Cap persisted timeline entries to avoid flooding the daily log on verbose plugins
+      // while keeping the first 10 init/config entries and the last 30 execution/error entries.
+      const MAX_PERSIST_ENTRIES = 40;
+      const toPersist =
+        entries.length <= MAX_PERSIST_ENTRIES
+          ? entries
+          : [...entries.slice(0, 10), ...entries.slice(-(MAX_PERSIST_ENTRIES - 10))];
+      if (entries.length > MAX_PERSIST_ENTRIES) {
+        lines.push(`${tag} [INFO] [log] ... (${entries.length - MAX_PERSIST_ENTRIES} intermediate entries omitted)`);
+      }
+      for (const e of toPersist) {
+        const metaBits: string[] = [];
+        if (e.httpStatus !== undefined) metaBits.push(`HTTP ${e.httpStatus}`);
+        if (e.durationMs !== undefined) metaBits.push(`${e.durationMs}ms`);
+        const suffix = metaBits.length > 0 ? ` [${metaBits.join(', ')}]` : '';
+        lines.push(`${tag} [${e.level.toUpperCase()}] [${e.stage}] ${e.message}${suffix}`);
+      }
+      appendLocalLogLines(lines, 'publish');
     },
   };
 

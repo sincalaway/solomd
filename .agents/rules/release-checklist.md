@@ -93,16 +93,17 @@ When the user asks to `release` a new version (e.g. `X.Y.Z`), **NEVER** consider
      pnpm --dir web build && (cd web && npx wrangler pages deploy dist --project-name solomd --branch main)
      ```
 
-7. **Build, Upload & Submit to Apple App Store (macOS MAS & iOS)**:
+7. **Build, Upload & Submit to Apple App Store (iOS — Mac App Store PAUSED While Review Pending)**:
    - Prepare localized release notes in `app-store/release-notes/X.Y.Z/` (`zh-Hans.txt`, `zh-Hant.txt`, `en-US.txt`, `de-DE.txt`, `es-ES.txt`, `fr-FR.txt`, `it.txt`, `ja.txt`, `ko.txt`, `nl-NL.txt`, `pl.txt`, `pt-BR.txt`, `ru.txt`, `sv.txt`, `tr.txt`, `uk.txt`).
-   - Build and upload macOS MAS `.pkg` & iOS `.ipa`:
+   - **CRITICAL (Mac App Store Review Queue Guard)**: Do **NOT** run `build-mas.sh`, `submit-mas.sh`, or `submit-for-review.sh --platform macos` while a previous Mac App Store submission is still unapproved (`WAITING_FOR_REVIEW` / `IN_REVIEW`), because re-submitting resets Apple's macOS review queue! Standalone macOS DMG (`build-mac.sh`) and Homebrew continue releasing normally. Only submit macOS MAS again when the user explicitly confirms the previous MAS version has been approved.
+   - Build, upload, and submit iOS `.ipa`:
+     ```bash
+     ./scripts/build-ios.sh && ./scripts/submit-ios.sh
+     ./scripts/submit-for-review.sh --platform ios --version X.Y.Z --notes-dir app-store/release-notes/X.Y.Z --yes
+     ```
+   - Only when explicitly requested by the user after prior MAS approval, also run macOS MAS:
      ```bash
      ./scripts/build-mas.sh && ./scripts/submit-mas.sh
-     ./scripts/build-ios.sh && ./scripts/submit-ios.sh
-     ```
-   - Wait for processing and submit both platforms for review via the App Store Connect API:
-     ```bash
      ./scripts/submit-for-review.sh --platform macos --version X.Y.Z --notes-dir app-store/release-notes/X.Y.Z --yes
-     ./scripts/submit-for-review.sh --platform ios   --version X.Y.Z --notes-dir app-store/release-notes/X.Y.Z --yes
      ```
 

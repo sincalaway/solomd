@@ -11,6 +11,7 @@ import { useFiles } from '../composables/useFiles';
 import { useInbox } from '../composables/useInbox';
 import { useInboxView } from '../composables/useInboxView';
 import { useSettingsStore, resolveSyncTargetFolder } from '../stores/settings';
+import { resolveRenameGuardBackends } from '../lib/sync-backend-policy';
 import { useWorkspaceIndexStore } from '../stores/workspaceIndex';
 import { useToastsStore } from '../stores/toasts';
 import { useGithubSyncStore } from '../stores/githubSync';
@@ -2091,23 +2092,6 @@ interface LocalUnsyncedCheckResult {
   has_pending_push: boolean;
 }
 
-function hasAnyCloudSyncConfigured(): boolean {
-  const hasApi =
-    settings.cloudApiProvider === 'r2'
-      ? Boolean(
-          settings.cloudR2Endpoint.trim() &&
-            settings.cloudR2Bucket.trim() &&
-            settings.cloudR2AccessKeyId.trim() &&
-            settings.cloudR2SecretAccessKey.trim(),
-        )
-      : Boolean(settings.cloudApiToken.trim());
-  return Boolean(
-    (settings.webdavEnabled && settings.webdavUrl.trim()) ||
-      (hasApi && settings.cloudApiSyncMode !== 'bundle') ||
-      settings.cloudVaultDir.trim(),
-  );
-}
-
 /**
  * #903 — Online pre-rename guard: when cloud sync is enabled and online,
  * block renaming a file/folder that has unsaved open tabs or unsynced local
@@ -2121,7 +2105,8 @@ async function checkLocalUnsyncedBeforeRename(
   isDir: boolean,
 ): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
-  if (!hasAnyCloudSyncConfigured()) return true;
+  const guardBackends = resolveRenameGuardBackends(settings);
+  if (guardBackends.backendKeys.length === 0) return true;
 
   const folder = resolveSyncTargetFolder(
     originalPath,
@@ -2142,6 +2127,7 @@ async function checkLocalUnsyncedBeforeRename(
     workspace: folder,
     targetPath: originalPath,
     isDir,
+    backends: guardBackends.backendKeys,
   }).catch(() => ({ has_unsynced: false, unsynced_files: [], has_pending_push: false }));
 
   if (dirtyTabs.length === 0 && !localCheck.has_unsynced) return true;
@@ -2240,23 +2226,9 @@ async function checkRemoteBeforeRename(originalPath: string, isDir: boolean): Pr
   );
   if (!folder || isSafPath(folder) || isSafPath(originalPath)) return true;
 
-  const effectiveApiToken =
-    settings.cloudApiProvider === 'r2'
-      ? settings.cloudR2Endpoint.trim() &&
-        settings.cloudR2Bucket.trim() &&
-        settings.cloudR2AccessKeyId.trim() &&
-        settings.cloudR2SecretAccessKey.trim()
-        ? JSON.stringify({
-            endpoint: settings.cloudR2Endpoint.trim(),
-            bucket: settings.cloudR2Bucket.trim(),
-            access_key_id: settings.cloudR2AccessKeyId.trim(),
-            secret_access_key: settings.cloudR2SecretAccessKey.trim(),
-          })
-        : ''
-      : settings.cloudApiToken.trim();
-
+  const guard = resolveRenameGuardBackends(settings);
   const checks: Array<Promise<RemotePathFreshnessResult | null>> = [];
-  if (effectiveApiToken && settings.cloudApiSyncMode !== 'bundle') {
+  if (guard.cloudApi) {
     checks.push(
       invoke<RemotePathFreshnessResult>('sync_check_remote_updates_for_path', {
         workspace: folder,
@@ -2264,13 +2236,13 @@ async function checkRemoteBeforeRename(originalPath: string, isDir: boolean): Pr
         isDir,
         backend: 'cloud_api',
         provider: settings.cloudApiProvider,
-        accessToken: effectiveApiToken,
+        accessToken: guard.effectiveApiToken,
         remotePath: settings.cloudApiRemotePath || '/SoloMD',
         autoWorkspaceSubdir: settings.cloudApiAutoSubdir,
       }).catch(() => null),
     );
   }
-  if (settings.webdavEnabled && settings.webdavUrl.trim()) {
+  if (guard.webdav) {
     checks.push(
       invoke<RemotePathFreshnessResult>('sync_check_remote_updates_for_path', {
         workspace: folder,
@@ -2285,7 +2257,7 @@ async function checkRemoteBeforeRename(originalPath: string, isDir: boolean): Pr
       }).catch(() => null),
     );
   }
-  if (settings.cloudVaultDir.trim()) {
+  if (guard.cloudVault) {
     checks.push(
       invoke<RemotePathFreshnessResult>('sync_check_remote_updates_for_path', {
         workspace: folder,

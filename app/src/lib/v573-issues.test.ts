@@ -72,8 +72,9 @@ describe('v5.7.3 — #976 Plugin timeout phase diagnostics & DNS deadline', () =
 
   it('reports execution phase on timeout, bounds Rust DNS lookup, and gives connection tests headroom above HTTP timeout', () => {
     const lib = readFileSync(join(HERE, 'plugin-v2.ts'), 'utf8');
+    const sandboxJs = readFileSync(join(HERE, '../../public/plugin-sandbox.js'), 'utf8');
     assert.match(lib, /Plugin script timed out after \$\{Math\.round\(timeoutMs \/ 1000\)\}s \(phase: \$\{phaseTracker\.current\(\)\}\)/);
-    assert.match(lib, /worker\.onmessageerror/);
+    assert.match(sandboxJs, /worker\.onmessageerror/);
     assert.match(lib, /iframe\.onerror/);
     assert.match(lib, /iframe\.setAttribute\('sandbox',\s*'allow-scripts'\);/);
     assert.doesNotMatch(lib, /setAttribute\('sandbox',[^)]*allow-same-origin/);
